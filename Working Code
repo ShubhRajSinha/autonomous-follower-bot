@@ -1,0 +1,209 @@
+#include <Servo.h>
+
+// ==========================================
+// 1. PIN DEFINITIONS (Matches your wiring)
+// ==========================================
+// L298N Motor Driver
+const int ENA = 5;   // Left motors PWM speed
+const int IN1 = 7;   // Left motors direction A
+const int IN2 = 8;   // Left motors direction B
+const int IN3 = 12;  // Right motors direction A
+const int IN4 = 13;  // Right motors direction B
+const int ENB = 6;   // Right motors PWM speed
+
+// HC-SR04 Ultrasonic Sensor
+const int TRIG_PIN = 2;
+const int ECHO_PIN = 4;
+
+// Servo Motor (SG90 / MG90S)
+const int SERVO_PIN = 3;
+
+// IR Sensor Modules
+const int IR_LEFT  = A0;
+const int IR_RIGHT = A1;
+
+// ==========================================
+// 2. TUNING & BEHAVIOR SETTINGS
+// ==========================================
+const int MIN_FOLLOW_CM = 15;     // Stop closer than this to avoid bumping
+const int MAX_FOLLOW_CM = 55;     // Follow up to this distance
+const int BASE_SPEED    = 160;    // Forward PWM (0 - 255)
+const int TURN_SPEED    = 150;    // Turning PWM (0 - 255)
+
+// Set to false if your IR modules output HIGH when detecting a target
+const bool IR_ACTIVE_LOW = true;
+
+// Set to true to run a brief wheel + servo check on boot
+const bool RUN_STARTUP_TEST = true;
+
+Servo headServo;
+
+// ==========================================
+// 3. HARDWARE HELPERS
+// ==========================================
+bool isTargetDetected(int pin) {
+  int val = digitalRead(pin);
+  return IR_ACTIVE_LOW ? (val == LOW) : (val == HIGH);
+}
+
+long readDistanceCm() {
+  digitalWrite(TRIG_PIN, LOW);
+  delayMicroseconds(2);
+  digitalWrite(TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG_PIN, LOW);
+
+  long duration = pulseIn(ECHO_PIN, HIGH, 25000); // 25 ms timeout
+  if (duration == 0) return 999;
+  return (duration * 0.0343) / 2.0;
+}
+
+void setMotors(int leftSpeed, int rightSpeed) {
+  leftSpeed  = constrain(leftSpeed, -255, 255);
+  rightSpeed = constrain(rightSpeed, -255, 255);
+
+  // Left pair (OUT1 / OUT2)
+  if (leftSpeed > 0) {
+    digitalWrite(IN1, HIGH);
+    digitalWrite(IN2, LOW);
+  } else if (leftSpeed < 0) {
+    digitalWrite(IN1, LOW);
+    digitalWrite(IN2, HIGH);
+  } else {
+    digitalWrite(IN1, LOW);
+    digitalWrite(IN2, LOW);
+  }
+
+  // Right pair (OUT3 / OUT4)
+  if (rightSpeed > 0) {
+    digitalWrite(IN3, HIGH);
+    digitalWrite(IN4, LOW);
+  } else if (rightSpeed < 0) {
+    digitalWrite(IN3, LOW);
+    digitalWrite(IN4, HIGH);
+  } else {
+    digitalWrite(IN3, LOW);
+    digitalWrite(IN4, LOW);
+  }
+
+  analogWrite(ENA, abs(leftSpeed));
+  analogWrite(ENB, abs(rightSpeed));
+}
+
+void stopMotors() {
+  setMotors(0, 0);
+}
+
+void runStartupTest() {
+  Serial.println("Running startup check...");
+  headServo.write(60);
+  delay(250);
+  headServo.write(120);
+  delay(250);
+  headServo.write(90);
+  delay(250);
+
+  setMotors(120, 120);
+  delay(350);
+  stopMotors();
+  delay(300);
+}
+
+// ==========================================
+// 4. SETUP & MAIN LOOP
+// ==========================================
+void setup() {
+  Serial.begin(9600);
+
+  pinMode(ENA, OUTPUT);
+  pinMode(IN1, OUTPUT);
+  pinMode(IN2, OUTPUT);
+  pinMode(IN3, OUTPUT);
+  pinMode(IN4, OUTPUT);
+  pinMode(ENB, OUTPUT);
+
+  pinMode(TRIG_PIN, OUTPUT);
+  pinMode(ECHO_PIN, INPUT);
+
+  pinMode(IR_LEFT, INPUT);
+  pinMode(IR_RIGHT, INPUT);
+
+  headServo.attach(SERVO_PIN);
+  headServo.write(90);
+  stopMotors();
+  delay(600);
+
+  if (RUN_STARTUP_TEST) {
+    runStartupTest();
+  }
+
+  Serial.println("Follower bot ready.");
+}
+
+void loop() {
+  long dist = readDistanceCm();
+  bool leftDetected  = isTargetDetected(IR_LEFT);
+  bool rightDetected = isTargetDetected(IR_RIGHT);
+
+  // Optional debug output (9600 baud)
+  Serial.print("Dist: ");
+  Serial.print(dist);
+  Serial.print(" cm | IR L: ");
+  Serial.print(leftDetected);
+  Serial.print(" R: ");
+  Serial.println(rightDetected);
+
+  // 1. Safety stop if too close
+  if (dist < MIN_FOLLOW_CM) {
+    stopMotors();
+    delay(40);
+    return;
+  }
+
+  // 2. Steer toward off-center IR detection
+  if (leftDetected && !rightDetected) {
+    setMotors(-TURN_SPEED / 2, TURN_SPEED);
+    delay(50);
+    return;
+  }
+  if (rightDetected && !leftDetected) {
+    setMotors(TURN_SPEED, -TURN_SPEED / 2);
+    delay(50);
+    return;
+  }
+
+  // 3. Move forward when target is inside follow range
+  if (dist >= MIN_FOLLOW_CM && dist <= MAX_FOLLOW_CM) {
+    setMotors(BASE_SPEED, BASE_SPEED);
+    delay(40);
+    return;
+  }
+
+  // 4. Target out of range -> brief left/right ultrasonic scan
+  stopMotors();
+
+  headServo.write(45);
+  delay(220);
+  long leftDist = readDistanceCm();
+
+  headServo.write(135);
+  delay(220);
+  long rightDist = readDistanceCm();
+
+  headServo.write(90);
+  delay(120);
+
+  if (leftDist <= MAX_FOLLOW_CM && leftDist < rightDist) {
+    setMotors(-TURN_SPEED / 2, TURN_SPEED);
+    delay(200);
+    stopMotors();
+  } else if (rightDist <= MAX_FOLLOW_CM && rightDist <= leftDist) {
+    setMotors(TURN_SPEED, -TURN_SPEED / 2);
+    delay(200);
+    stopMotors();
+  } else {
+    stopMotors();
+  }
+
+  delay(50);
+}
